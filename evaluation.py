@@ -1,6 +1,7 @@
 '''Feature decoding evaluation.'''
 
 
+import ctypes
 import gc
 from itertools import product
 import os
@@ -12,6 +13,11 @@ from bdpy.pipeline.config import init_hydra_cfg
 import hdf5storage
 import numpy as np
 import pandas as pd
+
+
+libc = ctypes.CDLL("libc.so.6")
+libc.malloc_trim.argtypes = [ctypes.c_size_t]
+libc.malloc_trim.restype = ctypes.c_int
 
 
 # Main #######################################################################
@@ -118,7 +124,7 @@ def featdec_eval(
             pred_labels = decoded_features.selected_label
 
             if not average_sample:
-                pred_labels = [re.match(r'sample\d*-(.*)', x).group(1) for x in pred_labels]
+                pred_labels = [re.match(r'sample\\d*-(.*)', x).group(1) for x in pred_labels]
 
             if not np.array_equal(pred_labels, true_labels):
                 y_index = [np.where(np.array(true_labels) == x)[0][0] for x in pred_labels]
@@ -173,6 +179,7 @@ def featdec_eval(
         # Free layer array BEFORE loading the next layer
         del true_y
         gc.collect()
+        libc.malloc_trim(0)
 
     print('All done')
 
