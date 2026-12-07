@@ -1,6 +1,7 @@
 '''Feature decoding evaluation.'''
 
 
+import gc
 from itertools import product
 import os
 import re
@@ -88,26 +89,36 @@ def featdec_eval(
     for layer in np.random.permutation(layers):
         print('Layer: {}'.format(layer))
 
-        true_y = features_test.get(layer=layer)
+        # Check if all subject/roi/metric combos for this layer are already done
+        # BEFORE loading true_y into RAM
+        if all(
+            results_db.exists(layer=layer, subject=s, roi=r, metric=m)
+            for s, r in product(subjects, rois)
+            for m in metrics
+        ):
+            print('Layer already done. Skipped.')
+            continue
+
+        true_y = features_test.get(layer=layer).astype(np.float32, copy=False)
         true_labels = features_test.labels
 
         for subject, roi in np.random.permutation(list(product(subjects, rois))):
             print('Subject: {} - ROI: {}'.format(subject, roi))
 
-            # Check if the evaluation is already done
-            exists = True
-            for metric in metrics:
-                exists = exists and results_db.exists(layer=layer, subject=subject, roi=roi, metric=metric)
+            exists = all(
+                results_db.exists(layer=layer, subject=subject, roi=roi, metric=m)
+                for m in metrics
+            )
             if exists:
                 print('Already done. Skipped.')
                 continue
 
-            # Load decoded features
-            pred_y = decoded_features.get(layer=layer, subject=subject, roi=roi)
+            # Load decoded features as float32
+            pred_y = decoded_features.get(layer=layer, subject=subject, roi=roi).astype(np.float32, copy=False)
             pred_labels = decoded_features.selected_label
 
             if not average_sample:
-                pred_labels = [re.match('sample\d*-(.*)', x).group(1) for x in pred_labels]
+                pred_labels = [re.match(r'sample\d*-(.*)', x).group(1) for x in pred_labels]
 
             if not np.array_equal(pred_labels, true_labels):
                 y_index = [np.where(np.array(true_labels) == x)[0][0] for x in pred_labels]
@@ -123,8 +134,8 @@ def featdec_eval(
                 'model'
             )
 
-            train_y_mean = hdf5storage.loadmat(os.path.join(norm_param_dir, 'y_mean.mat'))['y_mean']
-            train_y_std = hdf5storage.loadmat(os.path.join(norm_param_dir, 'y_norm.mat'))['y_norm']
+            train_y_mean = hdf5storage.loadmat(os.path.join(norm_param_dir, 'y_mean.mat'))['y_mean'].astype(np.float32, copy=False)
+            train_y_std = hdf5storage.loadmat(os.path.join(norm_param_dir, 'y_norm.mat'))['y_norm'].astype(np.float32, copy=False)
 
             # Evaluation ---------------------------
 
@@ -134,6 +145,7 @@ def featdec_eval(
                 r_prof = profile_correlation(pred_y, true_y_sorted)
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='profile_correlation', value=r_prof)
                 print('Mean profile correlation:     {}'.format(np.nanmean(r_prof)))
+                del r_prof
 
             # Pattern correlation
             if not results_db.exists(layer=layer, subject=subject, roi=roi, metric='pattern_correlation'):
@@ -141,6 +153,7 @@ def featdec_eval(
                 r_patt = pattern_correlation(pred_y, true_y_sorted, mean=train_y_mean, std=train_y_std)
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='pattern_correlation', value=r_patt)
                 print('Mean pattern correlation:     {}'.format(np.nanmean(r_patt)))
+                del r_patt
 
             # Pair-wise identification accuracy
             if not results_db.exists(layer=layer, subject=subject, roi=roi, metric='identification_accuracy'):
@@ -151,6 +164,15 @@ def featdec_eval(
                     ident = pairwise_identification(pred_y, true_y, single_trial=True, pred_labels=pred_labels, true_labels=true_labels)
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='identification_accuracy', value=ident)
                 print('Mean identification accuracy: {}'.format(np.nanmean(ident)))
+                del ident
+
+            # Free per-subject arrays immediately
+            del pred_y, true_y_sorted, train_y_mean, train_y_std
+            gc.collect()
+
+        # Free layer array BEFORE loading the next layer
+        del true_y
+        gc.collect()
 
     print('All done')
 
